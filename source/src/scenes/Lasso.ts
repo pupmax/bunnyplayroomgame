@@ -23,6 +23,7 @@ import { Storage } from '../systems/storage';
 import { TailPup } from '../systems/tailRigs';
 import { bakeG } from '../systems/bake';
 import { HangPup, ensureHangArt, drawSnare, headHearts, type HangKind } from '../art/pupHang';
+import { ensureCaughtArt, caughtKnot, caughtHead, CAUGHT_ORIGIN, CAUGHT_TEX_K, type CaughtKind } from '../art/pupCaught';
 
 type Mode = 'idle' | 'twirl' | 'hold' | 'walk' | 'dizzy';
 /** Bunny (stays white: same bun_rig body + su_bun limb art as BunnyRig) with a jointed lasso arm.
@@ -113,6 +114,9 @@ export const LK = {
 };
 const GIRLS = ['Ruby', 'Glassia', 'Zoe', 'Nana', 'Midnight', 'Noir', 'Iris', 'Linye'];
 const ROPE = 0x8a5a2a, PM = 1.0, PS = 0.78 * PM; // Puppy rig scale; PS = px per Puppy viewBox unit
+/** caught poses (Marc 1 Nov): catch 1 = A SNUG LASSO, 2 = B GIFT WRAP, 3 = C STUBBORN PUP, then round again. X1 = roped (the snag), X2 = hauled to Bunny.
+ *  HAUL_BEAT: after the last tug tap he is hauled in for a moment before the tie-up gag (the clock is paused all through the tie-up, so no difficulty change) */
+const CAUGHT_ORDER: CaughtKind[] = ['A', 'B', 'C'], HAUL_AT = 0.45, HAUL_BEAT = 0.45;
 const BX = 150, BY = 1240; // Bunny's spot
 const AX0 = 290, AX1 = 660, AY0 = 905, AY1 = 1190; // Puppy's floor
 const KEYS = ['pt_stand', 'pt_panic', 'pt_dizzy', 'pt_tail', 'pup_box_panic', 'pup_idle', 'bun_rig_sneaky', 'bun_rig_laugh', 'bun_rig_stern', 'bun_rig_unimpressed', 'bun_rig_wink', 'bun_rig_cool',
@@ -144,25 +148,29 @@ export class LassoScene extends Phaser.Scene {
   private swayX0 = 0; private swayT = 0; private swayPh = 0; private tugIdle = 0; private winT = 0; private tellT = 0; private winLeft = 0; private winLen = 1; private closedAgo = 9; private winFx: Phaser.GameObjects.GameObject[] = []; private nowRing?: Phaser.GameObjects.Ellipse; private glow?: Phaser.GameObjects.Graphics;
   private floorTalk?: Phaser.GameObjects.Container; private byOff = 0; private bunShadow!: Phaser.GameObjects.Ellipse; private firstNow = true;
   private downX = 0; private downY = 0; private downT = 0; private bxOff = 0; private dustT = 0; private lastHud = ''; private stars?: Phaser.GameObjects.Text; private first = { tug: true, plant: true };
+  private cC!: Phaser.GameObjects.Container; private cImg!: Phaser.GameObjects.Image; private tiedPose!: Phaser.GameObjects.Image; private ckind: CaughtKind = 'A'; private cHaul = false; private haulT = 0; private cT = 0;
   constructor() { super('Lasso'); }
   create() {
     setupCamera(this); this.zoom0 = this.cameras.main.zoom; /* base hi-DPI zoom (RES): the catch punch returns here, not to 1 */ this.cameras.main.fadeIn(250); setPageBg(0x3a1250, 0x8a4a1a);
     this.st = LassoScene.fresh(); const s = this.st;
     (this as any).bunny = undefined; (this as any).hud = undefined; // RETRY restarts this instance: update() must idle until build() re-creates the rig/HUD
-    this.girls = []; this.warn = []; this.hanging = ''; this.hangT = 0; this.hangSeq = []; this.hangDrop = false; this.hangFx = []; this.decoy = undefined; this.tapTxt = undefined; this.hint = undefined; this.stars = undefined; this.pend = false;
+    this.girls = []; this.warn = []; this.ckind = 'A'; this.cHaul = false; this.haulT = 0; this.cT = 0; this.hanging = ''; this.hangT = 0; this.hangSeq = []; this.hangDrop = false; this.hangFx = []; this.decoy = undefined; this.tapTxt = undefined; this.hint = undefined; this.stars = undefined; this.pend = false;
     Object.assign(this, { gx: 480, gy: 1060, pauseT: 1, fakeT: 0, boost: 1, face: -1, chargeT: LK.CHARGE_FIRST, windT: 0, plantT: 0, decoyT: 0, decoyCD: 0, surgeT: 0, surgeLeft: 0, tugShout: 0,
       freeRope: false, bigLoop: false, outroT: 0, heartT: 0, bxOff: 0, byOff: 0, dustT: 0, lastHud: '', first: { tug: true, plant: true },
       winT: LK.WIN_FIRST[0], tellT: 0, winLeft: 0, closedAgo: 9, winFx: [], nowRing: undefined, glow: undefined, floorTalk: undefined, firstNow: true });
     (window as any).__pr = { scene: 'Lasso', st: s, K: LK, force: (win: boolean) => this.finish(win), pup: () => ({ x: s.px, y: s.py }), hangs: this.hangSeq, hang: '' };
     const loading = txt(this, W / 2, H / 2, 'Saddling up...', 34, '#fff', '#22252b', 6);
-    Promise.all([ensureArt(this, KEYS), ensureHangArt(this)]).then(() => { if (!this.sys.isActive() && !this.sys.isPaused()) return; loading.destroy(); this.build(); });
+    Promise.all([ensureArt(this, KEYS), ensureHangArt(this), ensureCaughtArt(this)]).then(() => { if (!this.sys.isActive() && !this.sys.isPaused()) return; loading.destroy(); this.build(); });
   }
   private build() {
     const s = this.st;
     this.room();
     this.pup = new TailPup(this, s.px, s.py, PM); this.pup.setFrame('stand');
     this.tiedC = this.add.container(0, 0).setVisible(false); this.tiedIn = this.add.container(0, 0); this.tiedC.add([this.add.image(0, 4, 'su_shadow').setScale(artScale('su_shadow', 1.5), artScale('su_shadow', 0.7)), this.tiedIn]);
-    this.tiedIn.add([art(this, 0, 0, 'pup_box_panic', PS), this.tiedRopes()]);
+    const cs = PS / CAUGHT_TEX_K; // pose textures: art units * CAUGHT_TEX_K raster px -> PS game px per art unit (same size as the running Puppy)
+    this.tiedPose = this.add.image(0, 0, 'pc_B2').setOrigin(...CAUGHT_ORIGIN).setScale(cs); this.tiedIn.add([this.tiedPose]); // the 5th catch is dragged off in his HAUL pose
+    this.cC = this.add.container(0, 0).setVisible(false); this.cImg = this.add.image(0, 0, 'pc_A1').setOrigin(...CAUGHT_ORIGIN).setScale(cs);
+    this.cC.add([this.add.image(0, 4, 'su_shadow').setScale(artScale('su_shadow', 1.3), artScale('su_shadow', 0.6)), this.cImg]);
     this.buildHang();
     this.bunShadow = this.add.ellipse(BX, BY - 4, 190, 40, 0x000000, 0.28).setDepth(19);
     this.bunny = new LassoBunny(this, BX, BY, 0.9).setDepth(20);
@@ -379,6 +387,7 @@ export class LassoScene extends Phaser.Scene {
     const s = this.st; s.phase = 'tug'; s.pup = 'tug'; s.tug = LK.TUG0; s.tugT = 0; s.hits = 0; s.tugMiss = 0; this.tugIdle = 0; this.newZone(true); this.freeRope = free; this.clearWarn(); this.stars?.destroy(); this.stars = undefined;
     this.closeWindow(false); this.tweens.killTweensOf(this.pup.inner); this.pup.inner.setY(0);
     this.pup.root.setAngle(0); this.pup.inner.setAngle(0); this.pup.squash(1, 1); this.pup.setFrame('panic');
+    this.showCaught(CAUGHT_ORDER[s.ropes % CAUGHT_ORDER.length], false); // his ROPED pose for this catch replaces the running rig
     this.tugStart = { x: s.px, y: s.py }; this.surgeT = 0.9; this.surgeLeft = 0; this.tugShout = 0.6; this.face = 1; this.pup.flip(false);
     Fx.punch(); this.cameras.main.shake(120, 0.006); this.dust(s.px, s.py, 10);
     this.word(s.px, s.py - 240, free ? 'FREE ROPE!' : 'SNAGGED!', 54, 500);
@@ -434,6 +443,8 @@ export class LassoScene extends Phaser.Scene {
     s.px += (tx + wr - s.px) * f; s.py += (ty - s.py) * f;
     this.pup.inner.setAngle(10 + Math.sin(this.time.now / 60) * 3);
     this.pup.update(dt, 2.6, 1); this.pup.root.setPosition(s.px, s.py);
+    if (!this.cHaul && (s.hits > 0 || s.tugT >= HAUL_AT)) this.showCaught(this.ckind, true); // being pulled now: the HAUL pose
+    this.placeCaught(dt);
     this.drawMeter();
   }
   private shout() { const s = this.st; floatText(this, s.px + 40, s.py - 210, pick(LINES.lassoTugPup), '#ffdf6b', 32); }
@@ -442,7 +453,7 @@ export class LassoScene extends Phaser.Scene {
     const b = comic(this, W / 2, 600, pick(LINES.lassoSlip), 60).setDepth(66).setAngle(-6).setScale(0.3);
     this.tweens.add({ targets: b, scale: 1, duration: 170, ease: 'Back.Out' }); this.tweens.add({ targets: b, alpha: 0, y: b.y - 50, delay: 900, duration: 300, onComplete: () => b.destroy() });
     this.floorLoop(s.px, s.py, 60); this.couch('gasp');
-    s.phase = 'free'; this.pup.setFrame('stand'); this.escape(); this.fakeT = -1; /* wriggled free: a real dash-off, no fake stop */ this.winT = Phaser.Math.FloatBetween(...LK.WIN_EVERY[this.winRound()] as [number, number]); this.time.delayedCall(700, () => this.bunny.setFace('wink'));
+    s.phase = 'free'; this.hideCaught(); this.pup.setFrame('stand'); this.escape(); this.fakeT = -1; /* wriggled free: a real dash-off, no fake stop */ this.winT = Phaser.Math.FloatBetween(...LK.WIN_EVERY[this.winRound()] as [number, number]); this.time.delayedCall(700, () => this.bunny.setFace('wink'));
     if (s.time <= 0) this.finish(false);
   }
   // ---------------------------------------------------------------- caught: hog-tied
@@ -450,7 +461,8 @@ export class LassoScene extends Phaser.Scene {
     const s = this.st; this.endTug(); s.ropes++; s.phase = 'tied'; s.pup = 'tied'; s.tieT = 0; this.heartT = 0.2;
     const pts = 1000 + (this.bigLoop ? 300 : 0) + (this.freeRope ? 500 : 0) + (s.round - 1) * 200; s.score += pts;
     const cx = s.px, cy = s.py, last = s.ropes >= LK.NEED; this.pup.root.setVisible(false);
-    if (last) this.showTied(); else this.startHang(this.nextHang()); // the 5th catch goes straight to the hog-tie for the drag outro (no hang, no puff swap)
+    if (!this.cHaul) this.showCaught(this.ckind, true);
+    if (last) { this.hideCaught(false); this.showTied(); } else this.haulT = HAUL_BEAT; // the 5th catch: dragged off in his haul pose; the others: hauled in a beat, then the tie-up gag (updTied)
     // 28 Oct v3: no zoom punch (it jolted the HUD); the word sits above the girls' heads, the burst is the normal size
     this.cameras.main.shake(120, 0.006);
     Fx.goal(); impact(this, Phaser.Math.Clamp(cx + 40, 170, W - 170), 560, last ? 'ROPED!' : pick(['YEE-HAW!', 'ROPED!', 'GOTCHA!']), pts, this.freeRope ? 'FREE ROPE!' : this.bigLoop ? 'BIG LOOP!' : '', false);
@@ -460,9 +472,12 @@ export class LassoScene extends Phaser.Scene {
   }
   private updTied(dt: number) {
     const s = this.st; s.tieT += dt; this.heartT -= dt;
+    if (this.haulT > 0) { this.haulT -= dt; const f = 1 - Math.exp(-dt * 9); s.px += (BX + 205 - s.px) * f; s.py += (BY - 55 - s.py) * f; this.placeCaught(dt);
+      if (this.haulT <= 0) { this.hideCaught(false); if (s.phase === 'tied' && !s.over) this.startHang(this.nextHang()); } }
     if (this.hanging) this.updHang(dt);
-    if (this.heartT <= 0) { this.heartT = 0.7; if (this.hanging && !this.hangDrop) headHearts(this, this.hang, 2, 41); else if (!this.hanging) this.hearts(this.tiedC.x, this.tiedC.y - 200 * PS, 2); } // hearts from his HEAD only
-    if (s.phase === 'tied' && !s.over && s.tieT >= LK.TIE) this.untie();
+    if (this.heartT <= 0) { this.heartT = 0.7; const hd = caughtHead(this.tiedPose.texture.key.slice(3));
+      if (this.hanging && !this.hangDrop) headHearts(this, this.hang, 2, 41); else if (!this.hanging && this.tiedC.visible) this.hearts(this.tiedC.x + hd.x * PS, this.tiedC.y + (hd.y - 70) * PS, 2); } // hearts from his HEAD only
+    if (s.phase === 'tied' && !s.over && s.tieT >= LK.TIE + HAUL_BEAT) this.untie(); // + the haul beat before the gag (clock paused)
   }
   private untie() {
     const s = this.st; this.clearWarn();
@@ -579,10 +594,9 @@ export class LassoScene extends Phaser.Scene {
   }
   /** 5th catch: straight into the hog-tie bundle (the drag outro needs it), right where he was caught */
   private showTied() {
-    const s = this.st; this.cloud(s.px, s.py - 70);
-    this.tiedC.setVisible(true).setPosition(s.px, s.py).setDepth(10 + (s.py - 900) / 100); this.tweens.killTweensOf(this.tiedIn); this.tiedIn.setAngle(0).setX(0);
-    this.tweens.add({ targets: this.tiedIn, angle: { from: -7, to: 7 }, duration: 110, yoyo: true, repeat: -1, ease: 'Sine.InOut' });
-    this.tweens.add({ targets: this.tiedIn, x: { from: -4, to: 4 }, duration: 70, yoyo: true, repeat: -1 });
+    const s = this.st; this.tiedPose.setTexture(`pc_${this.ckind}2`); // same haul pose as the tug, no swap puff
+    this.tiedC.setVisible(true).setPosition(s.px, s.py).setDepth(10 + (s.py - 900) / 100); this.tweens.killTweensOf(this.tiedIn); this.tiedIn.setAngle(0).setPosition(0, 0);
+    this.tweens.add({ targets: this.tiedIn, angle: { from: -3, to: 3 }, duration: 160, yoyo: true, repeat: -1, ease: 'Sine.InOut' });
   }
   private hangToTied() { if (this.hanging) { this.endHang(false); this.showTied(); } }
   // ---------------------------------------------------------------- Puppy AI
@@ -729,14 +743,36 @@ export class LassoScene extends Phaser.Scene {
     if (!s.over || s.phase === 'outro') this.drawHud();
   }
   /** where the rope ties onto Puppy (waist loop while tugging, the bow knot when tied) */
-  private knot() { const s = this.st; return s.phase === 'tug' ? { x: s.px - 34, y: s.py - 58 } : { x: this.tiedC?.x - 18 * PS, y: this.tiedC?.y - 48 * PS }; }
+  private knot() { const s = this.st;
+    if (this.cC?.visible) return this.poseKnot(this.cC, this.cImg);
+    if (this.tiedC?.visible) return this.poseKnot(this.tiedC, this.tiedPose, this.tiedIn);
+    return s.phase === 'tug' ? { x: s.px - 34, y: s.py - 58 } : { x: this.tiedC?.x - 18 * PS, y: this.tiedC?.y - 48 * PS }; }
+  /** the rope knot of a caught pose, in world px (follows the wriggle angle / hop) */
+  private poseKnot(c: Phaser.GameObjects.Container, img: Phaser.GameObjects.Image, mid?: Phaser.GameObjects.Container) {
+    const k = caughtKnot(img.texture.key.slice(3)), a = Phaser.Math.DegToRad(img.angle + (mid?.angle ?? 0) + c.angle), x = k.x * PS, y = k.y * PS;
+    return { x: c.x + (mid?.x ?? 0) + img.x + x * Math.cos(a) - y * Math.sin(a), y: c.y + (mid?.y ?? 0) + img.y + x * Math.sin(a) + y * Math.cos(a) }; }
+  /** show his caught pose (roped / hauled) in place of the running rig */
+  private showCaught(kind: CaughtKind, haul: boolean) {
+    const s = this.st; this.ckind = kind; this.cHaul = haul; if (!haul) this.cT = 0; (window as any).__pr.caught = `${kind}${haul ? 2 : 1}`;
+    this.cImg.setTexture(`pc_${kind}${haul ? 2 : 1}`).setAngle(0).setPosition(0, 0); this.cC.setVisible(true).setPosition(s.px, s.py).setDepth(10 + (s.py - 900) / 100);
+    this.pup.root.setVisible(false);
+    if (haul) { this.cImg.setScale(this.cImg.scaleX * 1.06, this.cImg.scaleY * 0.94); this.time.delayedCall(90, () => this.cImg.setScale(PS / CAUGHT_TEX_K)); } }
+  private hideCaught(showPup = true) { this.cC.setVisible(false); if (showPup) this.pup.root.setVisible(true); }
+  /** follow the tug position + a small struggle: roped = jitter; haul A = heel-dig shake, B = sack hops, C = bumpy bum-slide */
+  private placeCaught(dt: number) {
+    const s = this.st; this.cT += dt; const t = this.cT; this.cC.setPosition(s.px, s.py).setDepth(10 + (s.py - 900) / 100);
+    if (!this.cHaul) this.cImg.setAngle(Math.sin(t * 40) * 3).setPosition(Math.sin(t * 55) * 2, 0);
+    else if (this.ckind === 'A') this.cImg.setAngle(Math.sin(t * 30) * 1.5).setPosition(Math.sin(t * 50) * 3, 0);
+    else if (this.ckind === 'B') this.cImg.setAngle(Math.sin(t * 9) * 3).setPosition(0, -Math.abs(Math.sin(t * 9)) * 16);
+    else this.cImg.setAngle(Math.sin(t * 22) * 2).setPosition(0, -Math.abs(Math.sin(t * 26)) * 3);
+    this.dustT -= dt; if (this.cHaul && this.dustT <= 0) { this.dustT = this.ckind === 'B' ? 0.35 : 0.14; this.dust(s.px + 30, s.py, 1); } }
   private drawRope(k: { x: number; y: number }) {
     const s = this.st, r = this.ropeG.clear(); const on = s.phase === 'tug' || (s.phase === 'tied' && !this.hanging) || s.phase === 'outro' || (s.phase === 'over' && s.ropes >= LK.NEED);
     this.grip.setVisible(on); if (!on) return;
     const hp = this.bunny.handPos(), tense = s.phase === 'tug' ? 0.4 + 0.6 * s.tug : 0.8, sag = (1 - tense) * 60 + 8;
     const curve = new Phaser.Curves.QuadraticBezier(new Phaser.Math.Vector2(hp.x, hp.y), new Phaser.Math.Vector2((hp.x + k.x) / 2, Math.max(hp.y, k.y) + sag), new Phaser.Math.Vector2(k.x, k.y));
     const P = curve.getPoints(18); r.lineStyle(12, 0xffffff, 0.95).strokePoints(P); r.lineStyle(7, ROPE, 1).strokePoints(P);
-    if (s.phase === 'tug') { const w = 118, h = 34; r.lineStyle(12, 0xffffff, 0.95).strokeEllipse(s.px, s.py - 58, w, h).lineStyle(7, ROPE, 1).strokeEllipse(s.px, s.py - 58, w, h); }
+    if (s.phase === 'tug' && !this.cC.visible) { const w = 118, h = 34; r.lineStyle(12, 0xffffff, 0.95).strokeEllipse(s.px, s.py - 58, w, h).lineStyle(7, ROPE, 1).strokeEllipse(s.px, s.py - 58, w, h); }
     this.grip.setPosition(hp.x, hp.y);
   }
   private drawAim(g: Phaser.GameObjects.Graphics) {
@@ -769,7 +805,7 @@ export class LassoScene extends Phaser.Scene {
     const s = this.st; this.outroT += dt; this.updTied(dt);
     const hp = this.bunny.handPos(), tx = hp.x + 175; // he slides along on his bottom, a rope-length behind her paw
     if (this.tiedC.x > tx) { this.tiedC.x += (tx - this.tiedC.x) * (1 - Math.exp(-dt * 5)); this.tiedC.y += (BY - 40 - this.tiedC.y) * (1 - Math.exp(-dt * 3)); }
-    this.tiedC.setAngle(-12); s.px = this.tiedC.x; s.py = this.tiedC.y;
+    this.tiedC.setAngle(0); s.px = this.tiedC.x; s.py = this.tiedC.y; this.tiedPose.setY(this.ckind === 'B' ? -Math.abs(Math.sin(this.outroT * 9)) * 16 : 0); // B: sack-race hops
     this.dustT -= dt; if (this.dustT <= 0 && this.outroT > 0.4) { this.dustT = 0.12; this.dust(this.tiedC.x + 40, this.tiedC.y, 2); }
     if (this.outroT > 3.6) this.toChampion();
   }
@@ -784,7 +820,7 @@ export class LassoScene extends Phaser.Scene {
     const score = s.score + Math.round(s.time) * 30; if (this.hud) this.drawHud(true); // HUD shows the final count/time (never frozen a frame early)
     (window as any).__pr.ended = win ? 'win' : 'lose'; (window as any).__pr.score = score;
     if (win) { Storage.submitLevel('Bunny', score); Storage.setBeaten(9); Fx.sting(true); if (s.phase !== 'tied') this.time.delayedCall(10, () => this.toChampion()); return; }
-    s.phase = 'over'; if (this.hanging) this.endHang(); if (this.pup) { this.pup.root.setVisible(true); this.tiedC?.setVisible(false); }
+    s.phase = 'over'; if (this.hanging) this.endHang(); if (this.pup) { this.cC?.setVisible(false); this.pup.root.setVisible(true); this.tiedC?.setVisible(false); }
     Fx.sting(false); popBanner(this, 'TIME!', 600, 0x6b4cc9, 700); this.couch?.('gasp');
     this.time.delayedCall(1000, () => this.lossCard(score));
   }
